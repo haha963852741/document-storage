@@ -356,6 +356,10 @@
       border-color: var(--primary) !important;
       background-color: color-mix(in srgb, var(--primary) 12%, var(--card)) !important;
     }
+    .option-multi-selected {
+      border-color: var(--warning) !important;
+      background-color: color-mix(in srgb, var(--warning) 14%, var(--card)) !important;
+    }
     .option-correct {
       border-color: var(--success) !important;
       background-color: color-mix(in srgb, var(--success) 14%, var(--card)) !important;
@@ -363,6 +367,46 @@
     .option-wrong {
       border-color: var(--error) !important;
       background-color: color-mix(in srgb, var(--error) 14%, var(--card)) !important;
+    }
+    .badge-single {
+      background-color: color-mix(in srgb, var(--primary) 12%, transparent);
+      border-color: color-mix(in srgb, var(--primary) 45%, transparent);
+      color: var(--primary);
+    }
+    .badge-multi {
+      background-color: color-mix(in srgb, var(--warning) 18%, transparent);
+      border-color: var(--warning);
+      color: var(--warning);
+    }
+    .multi-card {
+      border-left: 4px solid var(--warning) !important;
+    }
+    .multi-tip-bar {
+      background-color: color-mix(in srgb, var(--warning) 14%, transparent);
+      border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+      color: var(--warning);
+    }
+    .opt-radio {
+      border-radius: 9999px !important;
+    }
+    .opt-checkbox-icon {
+      width: 1.25rem;
+      height: 1.25rem;
+      border-radius: 0.3rem;
+      border: 1.5px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.75rem;
+      font-weight: 700;
+      background-color: var(--background);
+      color: transparent;
+      transition: all 0.15s ease;
+    }
+    .opt-checkbox-checked {
+      border-color: var(--warning) !important;
+      background-color: var(--warning) !important;
+      color: #ffffff !important;
     }
     .code-block {
       background-color: color-mix(in srgb, var(--foreground) 5%, transparent);
@@ -494,14 +538,18 @@
       prefs: {
         smartReinforce: true,
         stealthMode: true,
-        examSmartMix: true
+        examSmartMix: true,
+        shuffleOptions: true,
+        autoNextOnCorrect: true
       }
     });
     if (!persistent.srs) persistent.srs = {};
-    if (!persistent.prefs) persistent.prefs = { smartReinforce: true, stealthMode: true, examSmartMix: true };
+    if (!persistent.prefs) persistent.prefs = { smartReinforce: true, stealthMode: true, examSmartMix: true, shuffleOptions: true, autoNextOnCorrect: true };
     if (persistent.prefs.smartReinforce === undefined) persistent.prefs.smartReinforce = true;
     if (persistent.prefs.stealthMode === undefined) persistent.prefs.stealthMode = true;
     if (persistent.prefs.examSmartMix === undefined) persistent.prefs.examSmartMix = true;
+    if (persistent.prefs.shuffleOptions === undefined) persistent.prefs.shuffleOptions = true;
+    if (persistent.prefs.autoNextOnCorrect === undefined) persistent.prefs.autoNextOnCorrect = true;
 
     // 艾宾浩斯备考强化记忆曲线（5级掌握度）
     const SRS_INTERVALS_MS = [
@@ -589,18 +637,64 @@
       return false;
     }
 
-    function formatUserAnswer(q, val) {
+    const OPTION_LABELS = ['A', 'B', 'C', 'D'];
+
+    function createOptionOrder(q) {
+      if (!q || !Array.isArray(q.options) || q.options.length === 0) return null;
+      const base = q.options.map(o => o.key);
+      return persistent.prefs.shuffleOptions ? shuffle(base) : base;
+    }
+
+    function isOrderShuffled(optOrder) {
+      if (!Array.isArray(optOrder) || optOrder.length < 2) return false;
+      for (let i = 0; i < optOrder.length; i++) {
+        if (optOrder[i] !== OPTION_LABELS[i]) return true;
+      }
+      return false;
+    }
+
+    function getDisplayOptions(q, optOrder) {
+      if (!q || !Array.isArray(q.options)) return [];
+      const byKey = Object.fromEntries(q.options.map(o => [o.key, o]));
+      const keys = (Array.isArray(optOrder) && optOrder.length === q.options.length && optOrder.every(k => byKey[k]))
+        ? optOrder
+        : q.options.map(o => o.key);
+      return keys.map((origKey, idx) => ({
+        displayKey: OPTION_LABELS[idx] || origKey,
+        origKey,
+        text: byKey[origKey].text
+      }));
+    }
+
+    function mapKeysToDisplay(keys, optOrder) {
+      const arr = Array.isArray(keys) ? keys : String(keys || '').split('').filter(Boolean);
+      if (!Array.isArray(optOrder) || optOrder.length === 0) return [...arr].sort().join('');
+      const mapped = arr.map(k => {
+        const idx = optOrder.indexOf(k);
+        return idx >= 0 ? (OPTION_LABELS[idx] || k) : k;
+      });
+      return mapped.sort().join('');
+    }
+
+    function formatUserAnswer(q, val, optOrder = null) {
       if (val === null || val === undefined || val === '' || (Array.isArray(val) && val.length === 0)) {
         return '未作答';
       }
       if (q.type === 'judge') return val === 'T' ? '√ 正确' : '× 错误';
-      if (q.type === 'multi') return Array.isArray(val) ? [...val].sort().join('') : String(val);
+      if (q.type === 'single') return mapKeysToDisplay([String(val).toUpperCase()], optOrder);
+      if (q.type === 'multi') {
+        const arr = Array.isArray(val) ? val : String(val).split('');
+        return mapKeysToDisplay(arr, optOrder);
+      }
       return String(val);
     }
 
-    function formatStandardAnswer(q) {
+    function formatStandardAnswer(q, optOrder = null) {
       if (q.type === 'judge') return q.answer === 'T' ? '√ 正确' : '× 错误';
       if (q.type === 'blank') return q.answerDisplay || q.answer;
+      if (q.type === 'single' || q.type === 'multi') {
+        return mapKeysToDisplay(q.answer.split(''), optOrder);
+      }
       return q.answer;
     }
 
@@ -798,7 +892,12 @@
     // ---------- Global App State ----------
     let slotUidSeq = 0;
     function makeSlot(qid, isReinforce = false, reason = '') {
-      return { uid: 's_' + (++slotUidSeq), qid, isReinforce, reason };
+      const q = Q_BY_ID[qid];
+      const slot = { uid: 's_' + (++slotUidSeq), qid, isReinforce, reason };
+      if (q && (q.type === 'single' || q.type === 'multi')) {
+        slot.optOrder = createOptionOrder(q);
+      }
+      return slot;
     }
 
     const state = {
@@ -806,19 +905,21 @@
       review: {
         paperFilter: 'all',
         typeFilter: 'all',
-        scopeFilter: 'all',     // 'all' | 'unanswered' | 'wrong' | 'due'
+        scopeFilter: 'all',
         order: 'seq',
         filtersOpen: false,
-        queue: [],              // [{ uid, qid, isReinforce, reason }]
+        queue: [],
         index: 0,
         furthestIndex: 0,
         stepCounter: 0,
-        reinsertAt: {},         // qid -> target stepCounter (3..5 steps later)
-        recentQids: [],         // last few shown qids to prevent back-to-back repeats
-        reinforcedInSession: {},// qid -> stepCounter when last curve-injected
-        sessionAnswers: {},     // uid -> { userAnswer, submitted, correct, srsEvent }
+        reinsertAt: {},
+        recentQids: [],
+        reinforcedInSession: {},
+        sessionAnswers: {},
         draftMulti: [],
-        draftBlank: ''
+        draftBlank: '',
+        autoNextTimer: null,
+        autoNextPendingUid: null
       },
       exam: {
         stage: 'setup',
@@ -826,7 +927,8 @@
         selectedPaperId: 'mock1',
         title: '',
         questions: [],
-        injectedSrsIds: [],     // hidden during exam, revealed in report
+        injectedSrsIds: [],
+        optOrders: {},
         answers: {},
         flagged: {},
         overrides: {},
@@ -839,13 +941,22 @@
       },
       notebook: {
         tab: 'wrong',
-        wrongSubFilter: 'active', // 'active' | 'due' | 'mastered'
+        wrongSubFilter: 'active',
         expandedWrong: {}
       }
     };
 
+    function cancelAutoNext() {
+      if (state.review.autoNextTimer) {
+        clearTimeout(state.review.autoNextTimer);
+        state.review.autoNextTimer = null;
+      }
+      state.review.autoNextPendingUid = null;
+    }
+
     // ---------- Mode Switching ----------
     function switchMode(mode) {
+      cancelAutoNext();
       state.mode = mode;
       ['review', 'exam', 'notebook'].forEach(m => {
         const el = document.getElementById('tab-' + m);
@@ -897,10 +1008,13 @@
       r.reinforcedInSession = d.reinforcedInSession || {};
       r.sessionAnswers = d.sessionAnswers || {};
 
-      // Advance slotUidSeq beyond any restored uid to avoid collisions
       validQueue.forEach(s => {
         const m = String(s.uid).match(/^s_(\d+)$/);
         if (m) slotUidSeq = Math.max(slotUidSeq, parseInt(m[1], 10));
+        const q = Q_BY_ID[s.qid];
+        if (q && (q.type === 'single' || q.type === 'multi') && !s.optOrder) {
+          s.optOrder = r.sessionAnswers[s.uid]?.submitted ? ['A', 'B', 'C', 'D'] : createOptionOrder(q);
+        }
       });
       syncReviewDraft();
       return true;
@@ -908,6 +1022,7 @@
 
     // ---------- Review Logic ----------
     function buildReviewQueue(resetSession = false) {
+      cancelAutoNext();
       const r = state.review;
       let list = [];
       if (r.scopeFilter === 'due') {
@@ -970,7 +1085,21 @@
 
     function togglePref(key) {
       persistent.prefs[key] = !persistent.prefs[key];
-      savePersistent();
+      if (key === 'shuffleOptions') {
+        const r = state.review;
+        r.queue.forEach(slot => {
+          const q = Q_BY_ID[slot.qid];
+          if (q && (q.type === 'single' || q.type === 'multi') && !r.sessionAnswers[slot.uid]?.submitted) {
+            slot.optOrder = createOptionOrder(q);
+          }
+        });
+        saveReviewDraft();
+      } else {
+        if (key === 'autoNextOnCorrect' && !persistent.prefs.autoNextOnCorrect) {
+          cancelAutoNext();
+        }
+        savePersistent();
+      }
       render();
     }
 
@@ -1009,6 +1138,7 @@
     }
 
     function reviewGoTo(idx) {
+      cancelAutoNext();
       const r = state.review;
       if (idx < 0 || idx >= r.queue.length) return;
       r.index = idx;
@@ -1024,6 +1154,7 @@
     }
 
     function reviewNext() {
+      cancelAutoNext();
       const r = state.review;
       const curSlot = r.queue[r.index];
       const atFrontier = r.index === r.furthestIndex;
@@ -1056,6 +1187,7 @@
     }
 
     function reviewSubmitAnswer(uid, userAnswer) {
+      cancelAutoNext();
       const r = state.review;
       const slot = r.queue.find(s => s.uid === uid);
       if (!slot) return;
@@ -1077,6 +1209,20 @@
       r.sessionAnswers[uid] = { userAnswer, submitted: true, correct, srsEvent };
       persistent.reviewHistory[q.id] = { userAnswer, correct };
       saveReviewDraft();
+
+      // Auto-advance on correct answer when enabled (with brief green flash & cancel option)
+      const hasNext = (r.index < r.queue.length - 1) || (persistent.prefs.smartReinforce && Object.keys(r.reinsertAt).some(id => id !== q.id));
+      if (correct && persistent.prefs.autoNextOnCorrect && hasNext) {
+        r.autoNextPendingUid = uid;
+        r.autoNextTimer = setTimeout(() => {
+          r.autoNextTimer = null;
+          r.autoNextPendingUid = null;
+          if (state.mode === 'review' && state.review.queue[state.review.index]?.uid === uid) {
+            reviewNext();
+          }
+        }, 650);
+      }
+
       render();
     }
 
@@ -1111,6 +1257,7 @@
     }
 
     function reviewRetryCurrent(uid) {
+      cancelAutoNext();
       delete state.review.sessionAnswers[uid];
       syncReviewDraft();
       saveReviewDraft();
@@ -1144,6 +1291,7 @@
         title: ex.title,
         questionIds: ex.questions.map(q => q.id),
         injectedSrsIds: ex.injectedSrsIds || [],
+        optOrders: { ...(ex.optOrders || {}) },
         answers: { ...ex.answers },
         flagged: { ...ex.flagged },
         elapsedSec: ex.elapsedSec,
@@ -1184,6 +1332,7 @@
       ex.title = d.title || '未完成的模拟考试';
       ex.questions = qs;
       ex.injectedSrsIds = Array.isArray(d.injectedSrsIds) ? d.injectedSrsIds : [];
+      ex.optOrders = { ...(d.optOrders || {}) };
       ex.answers = { ...(d.answers || {}) };
       ex.flagged = { ...(d.flagged || {}) };
       ex.overrides = {};
@@ -1246,9 +1395,17 @@
         title = labelMap[ex.sourceType] || '客观题随机模拟卷';
       }
 
+      const optOrders = {};
+      qs.forEach(q => {
+        if (q.type === 'single' || q.type === 'multi') {
+          optOrders[q.id] = createOptionOrder(q);
+        }
+      });
+
       ex.title = title;
       ex.questions = qs;
       ex.injectedSrsIds = injectedSrsIds;
+      ex.optOrders = optOrders;
       ex.answers = {};
       ex.flagged = {};
       ex.overrides = {};
@@ -1395,6 +1552,7 @@
         totalCorrect: evalRes.totalCorrect,
         totalQuestions: ex.questions.length,
         questionIds: ex.questions.map(q => q.id),
+        optOrders: { ...(ex.optOrders || {}) },
         answers: { ...ex.answers },
         overrides: { ...ex.overrides },
         srsSummary
@@ -1439,6 +1597,7 @@
       state.exam.stage = 'result';
       state.exam.title = rec.title;
       state.exam.questions = rec.questionIds.map(id => Q_BY_ID[id]).filter(Boolean);
+      state.exam.optOrders = { ...(rec.optOrders || {}) };
       state.exam.answers = { ...rec.answers };
       state.exam.overrides = { ...(rec.overrides || {}) };
       state.exam.elapsedSec = rec.elapsedSec;
@@ -1601,24 +1760,36 @@
 
       const smartOn = !!persistent.prefs.smartReinforce;
       const stealthOn = !!persistent.prefs.stealthMode;
+      const shuffleOptOn = !!persistent.prefs.shuffleOptions;
+      const autoNextOn = !!persistent.prefs.autoNextOnCorrect;
 
       const srsControlStrip = `
         <div class="flex flex-wrap items-center justify-between gap-2 mt-3 pt-3 border-t border-[var(--card-border)] text-xs">
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button onclick="togglePref('shuffleOptions')"
+              class="px-2.5 py-1 rounded-md border font-medium cursor-pointer transition ${shuffleOptOn ? 'tint-primary' : 'surface-subtle text-[var(--muted-foreground)]'}"
+              title="开启后，单选与多选题的 A/B/C/D 选项随机打乱，防止背位置">
+              选项乱序：${shuffleOptOn ? '开' : '关'}
+            </button>
+            <button onclick="togglePref('autoNextOnCorrect')"
+              class="px-2.5 py-1 rounded-md border font-medium cursor-pointer transition ${autoNextOn ? 'tint-primary' : 'surface-subtle text-[var(--muted-foreground)]'}"
+              title="开启后，答对题目自动跳转下一题，无需手动点下一题（答错时仍停留在解析页）">
+              答对自动下一题：${autoNextOn ? '开' : '关'}
+            </button>
             <button onclick="togglePref('smartReinforce')"
               class="px-2.5 py-1 rounded-md border font-medium cursor-pointer transition ${smartOn ? 'tint-primary' : 'surface-subtle text-[var(--muted-foreground)]'}"
               title="开启后，做错的题会按记忆曲线在 3–5 题后及到期时自动穿插回炉">
-              记忆曲线暗插：${smartOn ? '已开启' : '已关闭'}
+              记忆暗插：${smartOn ? '开' : '关'}
             </button>
             ${smartOn ? `
               <button onclick="togglePref('stealthMode')"
                 class="px-2.5 py-1 rounded-md border font-medium cursor-pointer transition ${stealthOn ? 'tint-primary' : 'surface-subtle text-[var(--muted-foreground)]'}"
-                title="开启后，强化题在作答前不提前暴露标签，让你完全不知不觉地接受真实记忆检验">
-                隐身模式：${stealthOn ? '开（答完揭晓）' : '关（提前提示）'}
+                title="开启后，强化题在作答前不提前暴露标签，答完才揭晓">
+                隐身：${stealthOn ? '开' : '关'}
               </button>` : ''}
             ${stats.dueNow > 0 && r.scopeFilter !== 'due' ? `
               <button onclick="startWrongReview(true)" class="px-2.5 py-1 rounded-md border cursor-pointer tint-warning font-medium">
-                当前到期巩固 ${stats.dueNow} 题 →
+                到期巩固 ${stats.dueNow} 题 →
               </button>` : ''}
           </div>
           <div class="hidden sm:flex items-center gap-3 text-[var(--muted-foreground)] tabular-nums">
@@ -1680,20 +1851,25 @@
       const progressPct = Math.round(((r.index + 1) / totalInQueue) * 100);
       const hasPendingLeftover = Object.keys(r.reinsertAt).some(id => id !== q.id);
       const canAdvance = (r.index < totalInQueue - 1) || (persistent.prefs.smartReinforce && hasPendingLeftover && isSubmitted);
+      const isMulti = q.type === 'multi';
+      const isSingle = q.type === 'single';
+      const shuffled = (isSingle || isMulti) && isOrderShuffled(slot.optOrder);
 
       // Build Interactive Input Area
       let interactionHtml = '';
-      if (q.type === 'single' || q.type === 'multi') {
+      if (isSingle || isMulti) {
         const selectedKeys = isSubmitted
           ? (Array.isArray(rec.userAnswer) ? rec.userAnswer : [rec.userAnswer])
-          : (q.type === 'multi' ? r.draftMulti : []);
+          : (isMulti ? r.draftMulti : []);
         const answerKeys = q.answer.split('');
+        const dispOpts = getDisplayOptions(q, slot.optOrder);
 
         interactionHtml = `
+          ${isMulti ? `<div class="multi-tip-bar rounded-lg px-3.5 py-2 mb-3 text-xs font-medium">☑ 多选题：请勾选全部正确项（至少 2 项），全部选对才得分</div>` : ''}
           <div class="space-y-2.5">
-            ${q.options.map(opt => {
-              const isSel = selectedKeys.includes(opt.key);
-              const isAns = answerKeys.includes(opt.key);
+            ${dispOpts.map(opt => {
+              const isSel = selectedKeys.includes(opt.origKey);
+              const isAns = answerKeys.includes(opt.origKey);
               let cls = 'option-row';
               let badgeStyle = 'background-color: color-mix(in srgb, var(--foreground) 7%, transparent); color: var(--foreground);';
               let statusMark = '';
@@ -1710,25 +1886,28 @@
                   statusMark = `<span class="text-xs font-semibold shrink-0" style="color: var(--error);">✗ 误选</span>`;
                 }
               } else if (isSel) {
-                cls += ' option-selected';
-                badgeStyle = 'background-color: var(--primary); color: var(--primary-foreground);';
+                cls += isMulti ? ' option-multi-selected' : ' option-selected';
+                badgeStyle = isMulti
+                  ? 'background-color: var(--warning); color: #fff;'
+                  : 'background-color: var(--primary); color: var(--primary-foreground);';
               }
 
               return `
-                <button onclick="reviewSelectOption('${slot.uid}', '${opt.key}')" class="${cls} w-full text-left px-3.5 py-3 rounded-xl flex items-start gap-3 cursor-pointer" ${isSubmitted ? 'disabled' : ''}>
-                  <span class="w-6 h-6 rounded-md flex items-center justify-center text-xs font-semibold shrink-0 mt-0.5" style="${badgeStyle}">${opt.key}</span>
+                <button onclick="reviewSelectOption('${slot.uid}', '${opt.origKey}')" class="${cls} w-full text-left px-3.5 py-3 rounded-xl flex items-start gap-3 cursor-pointer" ${isSubmitted ? 'disabled' : ''}>
+                  <span class="w-6 h-6 ${isSingle ? 'opt-radio' : 'rounded-md'} flex items-center justify-center text-xs font-semibold shrink-0 mt-0.5" style="${badgeStyle}">${opt.displayKey}</span>
                   <span class="text-sm leading-relaxed flex-1 min-w-0">${escapeHtml(opt.text)}</span>
-                  ${statusMark}
+                  ${!isSubmitted && isMulti ? `<span class="opt-checkbox-icon ${isSel ? 'opt-checkbox-checked' : ''} shrink-0 mt-0.5">${isSel ? '✓' : ''}</span>` : statusMark}
                 </button>`;
             }).join('')}
           </div>`;
 
-        if (q.type === 'multi' && !isSubmitted) {
+        if (isMulti && !isSubmitted) {
+          const draftDisplay = formatUserAnswer(q, r.draftMulti, slot.optOrder);
           interactionHtml += `
             <div class="mt-4 flex items-center justify-between gap-3">
-              <span class="text-xs text-[var(--muted-foreground)]">多选题需选出全部正确项（已选：${r.draftMulti.length ? [...r.draftMulti].sort().join('、') : '无'}）</span>
-              <button onclick="reviewSubmitMulti('${slot.uid}')" class="btn-primary px-5 py-2 rounded-lg text-xs font-medium cursor-pointer" ${r.draftMulti.length === 0 ? 'disabled' : ''}>
-                确认答案
+              <span class="text-xs text-[var(--muted-foreground)]">已选多选项：<strong style="color: var(--warning);">${r.draftMulti.length ? escapeHtml(draftDisplay) : '未选择'}</strong></span>
+              <button onclick="reviewSubmitMulti('${slot.uid}')" class="btn-primary px-5 py-2 rounded-lg text-xs font-semibold cursor-pointer" ${r.draftMulti.length === 0 ? 'disabled' : ''}>
+                确认提交多选
               </button>
             </div>`;
         }
@@ -1784,6 +1963,7 @@
       if (isSubmitted) {
         const ok = rec.correct;
         const ev = rec.srsEvent || {};
+        const isAutoNextPending = r.autoNextPendingUid === slot.uid;
         let srsBanner = '';
 
         if (ev.status === 'mastered') {
@@ -1807,6 +1987,12 @@
             </div>`;
         }
 
+        const autoNextStrip = isAutoNextPending ? `
+          <div class="rounded-lg px-3 py-2 text-xs flex items-center justify-between gap-2" style="background-color: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success);">
+            <span class="font-medium">✓ 已答对，即将自动跳转下一题…</span>
+            <button onclick="cancelAutoNext(); render();" class="btn-secondary px-2.5 py-0.5 rounded text-xs cursor-pointer">停留在解析</button>
+          </div>` : '';
+
         feedbackHtml = `
           <div class="mt-5 rounded-xl p-4 border ${ok ? 'tint-success' : 'tint-error'} space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1824,16 +2010,18 @@
               </div>
             </div>
 
+            ${autoNextStrip}
             ${srsBanner}
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-2 border-t border-[var(--card-border)]">
               <div>
                 <span class="text-[var(--muted-foreground)]">你的答案：</span>
-                <strong style="color: ${ok ? 'var(--success)' : 'var(--error)'};">${escapeHtml(formatUserAnswer(q, rec.userAnswer))}</strong>
+                <strong style="color: ${ok ? 'var(--success)' : 'var(--error)'};">${escapeHtml(formatUserAnswer(q, rec.userAnswer, slot.optOrder))}</strong>
               </div>
               <div>
                 <span class="text-[var(--muted-foreground)]">标准答案：</span>
-                <strong style="color: var(--success);">${escapeHtml(formatStandardAnswer(q))}</strong>
+                <strong style="color: var(--success);">${escapeHtml(formatStandardAnswer(q, slot.optOrder))}</strong>
+                ${shuffled ? `<span class="text-xs text-[var(--muted-foreground)]">（已乱序，解析字母按原卷）</span>` : ''}
               </div>
             </div>
 
@@ -1846,17 +2034,19 @@
 
       // Stealth mode hides the reinforcement badge BEFORE answering so it feels completely natural
       const showPreBadge = slot.isReinforce && (!stealthOn || isSubmitted);
+      const typePillCls = isMulti ? 'badge-multi' : 'badge-single';
+      const typePillText = isMulti ? `☑ 多选题 · ${q.score}分（选多个）` : (isSingle ? `◉ 单选题 · ${q.score}分` : `${q.typeLabel} · ${q.score}分`);
 
       const questionCard = `
-        <section class="surface-card rounded-2xl overflow-hidden">
+        <section class="surface-card ${isMulti ? 'multi-card' : ''} rounded-2xl overflow-hidden">
           <div class="h-1 w-full bg-[var(--background)]">
-            <div class="h-full transition-all duration-200" style="width: ${progressPct}%; background-color: var(--primary);"></div>
+            <div class="h-full transition-all duration-200" style="width: ${progressPct}%; background-color: ${isMulti ? 'var(--warning)' : 'var(--primary)'};"></div>
           </div>
 
           <div class="p-4 sm:p-6">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
               <div class="flex flex-wrap items-center gap-2">
-                <span class="px-2.5 py-0.5 rounded-md text-xs font-semibold tint-primary border">${q.typeLabel} · ${q.score}分</span>
+                <span class="px-2.5 py-0.5 rounded-md text-xs font-semibold border ${typePillCls}">${typePillText}</span>
                 <span class="px-2.5 py-0.5 rounded-md text-xs surface-subtle text-[var(--muted-foreground)]">${q.paperName} · 第${q.num}题</span>
                 ${showPreBadge ? `<span class="px-2 py-0.5 rounded-md text-xs border tint-warning font-medium">${slot.reason === 'session_retry' ? '记忆回炉' : '曲线巩固'} · Lv.${srsEntry ? srsEntry.level : 0}</span>` : ''}
               </div>
@@ -2022,12 +2212,20 @@
               }).join('')}
             </div>
 
-            <label class="flex items-start gap-2.5 pt-2 cursor-pointer text-xs text-[var(--muted-foreground)]">
-              <input type="checkbox" ${persistent.prefs.examSmartMix ? 'checked' : ''} onchange="togglePref('examSmartMix')" class="mt-0.5 accent-[var(--primary)]" />
-              <span>
-                <strong class="text-[var(--foreground)]">按记忆曲线悄悄混入薄弱错题</strong>（当前有 ${stats.active} 道待巩固错题；开启后，随机组卷会在各题型中自然穿插部分到期错题，在不知不觉中完成考前强化，交卷后自动更新掌握度）
-              </span>
-            </label>
+            <div class="space-y-2 pt-2">
+              <label class="flex items-start gap-2.5 cursor-pointer text-xs text-[var(--muted-foreground)]">
+                <input type="checkbox" ${persistent.prefs.examSmartMix ? 'checked' : ''} onchange="togglePref('examSmartMix')" class="mt-0.5 accent-[var(--primary)]" />
+                <span>
+                  <strong class="text-[var(--foreground)]">按记忆曲线悄悄混入薄弱错题</strong>（当前有 ${stats.active} 道待巩固错题；开启后，随机组卷会在各题型中自然穿插部分到期错题，在不知不觉中完成考前强化）
+                </span>
+              </label>
+              <label class="flex items-start gap-2.5 cursor-pointer text-xs text-[var(--muted-foreground)]">
+                <input type="checkbox" ${persistent.prefs.shuffleOptions ? 'checked' : ''} onchange="togglePref('shuffleOptions')" class="mt-0.5 accent-[var(--primary)]" />
+                <span>
+                  <strong class="text-[var(--foreground)]">打乱选择题选项顺序（防背位置）</strong>（开启后，考试中单选与多选题的 A/B/C/D 选项随机重排，交卷与回看时自动匹配对应字母）
+                </span>
+              </label>
+            </div>
           </section>
         </div>`;
     }
@@ -2073,8 +2271,8 @@
       }).length;
 
       const sections = [
-        { type: 'single', title: '一、单选题', sub: '每题 1 分，共 20 分（每题只有一个正确答案）' },
-        { type: 'multi',  title: '二、多选题', sub: '每题 2 分，共 10 分（全部选对得 2 分，多选/漏选/错选均得 0 分）' },
+        { type: 'single', title: '一、单选题', sub: '每题 1 分，共 20 分（每题仅选 1 项）' },
+        { type: 'multi',  title: '二、多选题（注意：需选多个！）', sub: '每题 2 分，共 10 分（全对得 2 分，少选/多选/错选均得 0 分）' },
         { type: 'judge',  title: '三、判断题', sub: '每题 1 分，共 10 分（判断表述正误）' },
         { type: 'blank',  title: '四、填空题', sub: '每题 2 分，共 10 分（请输入精准术语或代码）' }
       ];
@@ -2085,28 +2283,34 @@
         questionsHtml += `
           <div class="space-y-3">
             <div class="flex flex-wrap items-baseline justify-between gap-2 pb-2 border-b border-[var(--border)]">
-              <h3 class="text-base font-bold">${sec.title}</h3>
+              <h3 class="text-base font-bold" ${sec.type === 'multi' ? 'style="color: var(--warning);"' : ''}>${sec.title}</h3>
               <span class="text-xs text-[var(--muted-foreground)]">${sec.sub}</span>
             </div>
             ${items.map(({ q, idx }) => {
               const ua = ex.answers[q.id];
               const flagged = !!ex.flagged[q.id];
+              const isMulti = q.type === 'multi';
+              const isSingle = q.type === 'single';
               let body = '';
 
-              if (q.type === 'single' || q.type === 'multi') {
-                const selected = q.type === 'multi' ? (Array.isArray(ua) ? ua : []) : (ua ? [ua] : []);
+              if (isSingle || isMulti) {
+                const selected = isMulti ? (Array.isArray(ua) ? ua : []) : (ua ? [ua] : []);
+                const dispOpts = getDisplayOptions(q, ex.optOrders ? ex.optOrders[q.id] : null);
                 body = `
+                  ${isMulti ? `<div class="multi-tip-bar rounded-lg px-3 py-1.5 text-xs font-medium">☑ 多选题：请勾选全部正确项（至少 2 项，已选 ${selected.length} 项）</div>` : ''}
                   <div class="space-y-2">
-                    ${q.options.map(opt => {
-                      const isSel = selected.includes(opt.key);
+                    ${dispOpts.map(opt => {
+                      const isSel = selected.includes(opt.origKey);
+                      const selClass = isSel ? (isMulti ? 'option-multi-selected' : 'option-selected') : '';
                       const badgeStyle = isSel
-                        ? 'background-color: var(--primary); color: var(--primary-foreground);'
+                        ? (isMulti ? 'background-color: var(--warning); color: #fff;' : 'background-color: var(--primary); color: var(--primary-foreground);')
                         : 'background-color: color-mix(in srgb, var(--foreground) 7%, transparent); color: var(--foreground);';
                       return `
-                        <button onclick="examSetAnswer('${q.id}', '${opt.key}')"
-                          class="option-row ${isSel ? 'option-selected' : ''} w-full text-left px-3 py-2.5 rounded-xl flex items-start gap-2.5 cursor-pointer">
-                          <span class="w-5 h-5 rounded flex items-center justify-center text-xs font-semibold shrink-0 mt-0.5" style="${badgeStyle}">${opt.key}</span>
+                        <button onclick="examSetAnswer('${q.id}', '${opt.origKey}')"
+                          class="option-row ${selClass} w-full text-left px-3 py-2.5 rounded-xl flex items-start gap-2.5 cursor-pointer">
+                          <span class="w-5 h-5 ${isSingle ? 'opt-radio' : 'rounded'} flex items-center justify-center text-xs font-semibold shrink-0 mt-0.5" style="${badgeStyle}">${opt.displayKey}</span>
                           <span class="text-sm leading-relaxed flex-1 min-w-0">${escapeHtml(opt.text)}</span>
+                          ${isMulti ? `<span class="opt-checkbox-icon ${isSel ? 'opt-checkbox-checked' : ''} shrink-0 mt-0.5">${isSel ? '✓' : ''}</span>` : ''}
                         </button>`;
                     }).join('')}
                   </div>`;
@@ -2133,11 +2337,14 @@
                   />`;
               }
 
+              const typeBadgeCls = isMulti ? 'badge-multi' : 'badge-single';
+              const typeTagText = isMulti ? `第 ${idx + 1} 题 · ☑ 多选` : (isSingle ? `第 ${idx + 1} 题 · ◉ 单选` : `第 ${idx + 1} 题`);
+
               return `
-                <article id="exam-q-${idx}" class="surface-card rounded-xl p-4 sm:p-5 space-y-3">
+                <article id="exam-q-${idx}" class="surface-card ${isMulti ? 'multi-card' : ''} rounded-xl p-4 sm:p-5 space-y-3">
                   <div class="flex items-center justify-between gap-2">
                     <div class="flex items-center gap-2">
-                      <span class="text-xs font-bold tabular-nums px-2 py-0.5 rounded tint-primary border">第 ${idx + 1} 题</span>
+                      <span class="text-xs font-bold tabular-nums px-2 py-0.5 rounded border ${typeBadgeCls}">${typeTagText}</span>
                       <span class="text-xs text-[var(--muted-foreground)]">${q.score} 分</span>
                       ${ex.sourceType !== 'paper' ? `<span class="text-xs text-[var(--muted-foreground)] hidden sm:inline">· ${q.paperName}</span>` : ''}
                     </div>
@@ -2308,19 +2515,22 @@
                   const ok = d.isCorrect;
                   const srs = persistent.srs[q.id];
                   const isActiveWrong = !!(srs && srs.level < 5);
+                  const optOrder = ex.optOrders ? ex.optOrders[q.id] : null;
+                  const shuffled = isOrderShuffled(optOrder);
                   const ansKeys = (q.type === 'single' || q.type === 'multi') ? q.answer.split('') : [];
                   const userKeys = (q.type === 'single' || q.type === 'multi')
                     ? (Array.isArray(d.userAnswer) ? d.userAnswer : (d.userAnswer ? [d.userAnswer] : []))
                     : [];
+                  const dispOpts = q.options ? getDisplayOptions(q, optOrder) : null;
 
                   return `
-                    <article id="res-q-${d.index}" class="surface-card rounded-xl p-4 sm:p-5 space-y-3">
+                    <article id="res-q-${d.index}" class="surface-card ${q.type === 'multi' ? 'multi-card' : ''} rounded-xl p-4 sm:p-5 space-y-3">
                       <div class="flex flex-wrap items-center justify-between gap-2">
                         <div class="flex flex-wrap items-center gap-2">
                           <span class="text-xs font-bold tabular-nums px-2 py-0.5 rounded border ${ok ? 'tint-success' : 'tint-error'}" style="color: ${ok ? 'var(--success)' : 'var(--error)'};">
                             第 ${d.index} 题 · ${ok ? '正确' : '错误'}
                           </span>
-                          <span class="text-xs surface-subtle px-2 py-0.5 rounded text-[var(--muted-foreground)]">${q.typeLabel} · ${q.paperName}</span>
+                          <span class="text-xs px-2 py-0.5 rounded border ${q.type === 'multi' ? 'badge-multi' : 'surface-subtle text-[var(--muted-foreground)]'}">${q.type === 'multi' ? '☑ 多选题' : q.typeLabel} · ${q.paperName}</span>
                           ${srs ? `<span class="text-xs px-2 py-0.5 rounded surface-subtle text-[var(--muted-foreground)]">记忆 Lv.${srs.level}/5</span>` : ''}
                         </div>
                         <div class="flex items-center gap-2">
@@ -2340,17 +2550,17 @@
                       <div class="text-sm sm:text-base leading-relaxed font-medium">${formatStemHtml(q.stem)}</div>
                       ${q.code ? `<pre class="code-block rounded-lg p-3"><code>${formatCodeHtml(q.code)}</code></pre>` : ''}
 
-                      ${q.options ? `
+                      ${dispOpts ? `
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs sm:text-sm">
-                          ${q.options.map(opt => {
-                            const isAns = ansKeys.includes(opt.key);
-                            const isSel = userKeys.includes(opt.key);
+                          ${dispOpts.map(opt => {
+                            const isAns = ansKeys.includes(opt.origKey);
+                            const isSel = userKeys.includes(opt.origKey);
                             let cls = 'surface-subtle';
                             if (isAns) cls = 'tint-success border';
                             else if (isSel && !isAns) cls = 'tint-error border';
                             return `
                               <div class="${cls} rounded-lg px-3 py-2 flex items-start gap-2">
-                                <span class="font-bold shrink-0">${opt.key}.</span>
+                                <span class="font-bold shrink-0">${opt.displayKey}.</span>
                                 <span class="flex-1 min-w-0">${escapeHtml(opt.text)}</span>
                                 ${isAns ? `<span class="text-xs font-semibold shrink-0" style="color: var(--success);">✓</span>` : ''}
                                 ${isSel && !isAns ? `<span class="text-xs font-semibold shrink-0" style="color: var(--error);">✗</span>` : ''}
@@ -2362,11 +2572,12 @@
                         <div class="flex flex-wrap gap-x-6 gap-y-1">
                           <div>
                             <span class="text-[var(--muted-foreground)]">你的答案：</span>
-                            <strong style="color: ${ok ? 'var(--success)' : 'var(--error)'};">${escapeHtml(formatUserAnswer(q, d.userAnswer))}</strong>
+                            <strong style="color: ${ok ? 'var(--success)' : 'var(--error)'};">${escapeHtml(formatUserAnswer(q, d.userAnswer, optOrder))}</strong>
                           </div>
                           <div>
                             <span class="text-[var(--muted-foreground)]">标准答案：</span>
-                            <strong style="color: var(--success);">${escapeHtml(formatStandardAnswer(q))}</strong>
+                            <strong style="color: var(--success);">${escapeHtml(formatStandardAnswer(q, optOrder))}</strong>
+                            ${shuffled ? `<span class="text-xs text-[var(--muted-foreground)]">（选项已乱序，解析字母按原卷）</span>` : ''}
                           </div>
                         </div>
                         <div class="pt-2 border-t border-[var(--card-border)] leading-relaxed">
@@ -2602,7 +2813,10 @@
       } else if (e.key === 'ArrowRight') {
         reviewNext();
       } else if ((q.type === 'single' || q.type === 'multi') && /^[a-dA-D]$/.test(e.key)) {
-        reviewSelectOption(slot.uid, e.key.toUpperCase());
+        const dispKey = e.key.toUpperCase();
+        const dispOpts = getDisplayOptions(q, slot.optOrder);
+        const target = dispOpts.find(o => o.displayKey === dispKey);
+        if (target) reviewSelectOption(slot.uid, target.origKey);
       } else if (e.key === 'Enter') {
         const rec = r.sessionAnswers[slot.uid];
         if (q.type === 'multi' && (!rec || !rec.submitted)) reviewSubmitMulti(slot.uid);
