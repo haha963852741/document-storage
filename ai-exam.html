@@ -533,6 +533,7 @@
     const persistent = Storage.get(STORE_KEY, {
       wrongIds: [],
       reviewHistory: {},
+      reviewRounds: [],
       examRecords: [],
       srs: {},
       prefs: {
@@ -544,6 +545,7 @@
       }
     });
     if (!persistent.srs) persistent.srs = {};
+    if (!Array.isArray(persistent.reviewRounds)) persistent.reviewRounds = [];
     if (!persistent.prefs) persistent.prefs = { smartReinforce: true, stealthMode: true, examSmartMix: true, shuffleOptions: true, autoNextOnCorrect: true };
     if (persistent.prefs.smartReinforce === undefined) persistent.prefs.smartReinforce = true;
     if (persistent.prefs.stealthMode === undefined) persistent.prefs.stealthMode = true;
@@ -1678,10 +1680,105 @@
       openModal('确认交卷', html);
     }
 
+    function getReviewScopeSummary() {
+      const r = state.review;
+      const paperMap = { all: '全部8套', mock: '3套模拟卷', sprint: '5套冲刺卷' };
+      const pLabel = paperMap[r.paperFilter] || (PAPERS.find(p => p.id === r.paperFilter)?.name || r.paperFilter);
+      const typeMap = { all: '全题型', single: '单选题', multi: '多选题', judge: '判断题', blank: '填空题' };
+      const tLabel = typeMap[r.typeFilter] || '全题型';
+      const scopeMap = { all: '', unanswered: '仅未做', due: '到期巩固', wrong: '错题巩固' };
+      const sLabel = scopeMap[r.scopeFilter] || '';
+      const orderLabel = r.order === 'random' ? '乱序' : '顺序';
+      return [pLabel, tLabel, sLabel, orderLabel].filter(Boolean).join(' · ');
+    }
+
+    function openNewRoundConfirmModal() {
+      const r = state.review;
+      const totalInQueue = r.queue.length;
+      const sessionDone = r.queue.filter(s => r.sessionAnswers[s.uid]?.submitted).length;
+      const sessionRight = r.queue.filter(s => r.sessionAnswers[s.uid]?.correct).length;
+      const accuracy = sessionDone > 0 ? Math.round((sessionRight / sessionDone) * 100) : 0;
+      const nextRoundNum = (persistent.reviewRounds.length ? Math.max(...persistent.reviewRounds.map(x => x.roundNum || 0)) : 0) + 1;
+      const isUnansweredScope = r.scopeFilter === 'unanswered';
+
+      const summaryHtml = sessionDone > 0
+        ? `<div class="surface-subtle rounded-xl p-3 text-xs space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">当前本轮进度（将归档为「第 ${nextRoundNum} 轮」）</div>
+            <div class="text-[var(--muted-foreground)] tabular-nums">
+              范围：${escapeHtml(getReviewScopeSummary())}<br>
+              已答 <strong class="text-[var(--foreground)]">${sessionDone} / ${totalInQueue}</strong> 题 · 答对 <strong style="color: var(--success);">${sessionRight}</strong> 题 · 正确率 <strong style="color: ${accuracy >= 80 ? 'var(--success)' : accuracy >= 60 ? 'var(--warning)' : 'var(--error)'};">${accuracy}%</strong>
+            </div>
+          </div>`
+        : `<div class="surface-subtle rounded-xl p-3 text-xs text-[var(--muted-foreground)]">当前本轮还未提交答题，确认后将重新生成题目队列并从第 1 题开始。</div>`;
+
+      const html = `
+        <div class="space-y-3">
+          ${summaryHtml}
+          <div class="rounded-xl p-3 border tint-success text-xs leading-relaxed space-y-1">
+            <div class="font-semibold" style="color: var(--success);">✓ 不会丢失你的第一次刷题记录！</div>
+            <div class="text-[var(--muted-foreground)]">
+              ${sessionDone > 0 ? '• 本轮作答统计会自动归档保存到「错题与记录 → 复习轮次」，随时对比一刷/二刷正确率。<br>' : ''}• 你的<strong>累计已刷记录、艾宾浩斯错题记忆曲线、历史考试成绩</strong>均会 100% 保留。<br>
+              • 仅把当前复习模式回到第 1 题重新刷题${persistent.prefs.shuffleOptions ? '（并重新打乱选项顺序）' : ''}。
+              ${isUnansweredScope ? '<br>• 因当前筛选为「仅未做题」，开启新一轮将自动切为「全部题目」以便重刷。' : ''}
+            </div>
+          </div>
+          <div class="flex items-center justify-end gap-2 pt-1">
+            <button onclick="closeModal()" class="btn-secondary px-4 py-2 rounded-lg text-xs font-medium cursor-pointer">取消</button>
+            <button onclick="startNewReviewRound()" class="btn-primary px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer">${sessionDone > 0 ? '归档并开启新一轮' : '重新开始本轮'}</button>
+          </div>
+        </div>`;
+      openModal('开启新一轮复习', html);
+    }
+
+    function startNewReviewRound() {
+      const r = state.review;
+      const totalInQueue = r.queue.length;
+      const sessionDone = r.queue.filter(s => r.sessionAnswers[s.uid]?.submitted).length;
+      const sessionRight = r.queue.filter(s => r.sessionAnswers[s.uid]?.correct).length;
+      const accuracy = sessionDone > 0 ? Math.round((sessionRight / sessionDone) * 100) : 0;
+
+      if (sessionDone > 0) {
+        if (!Array.isArray(persistent.reviewRounds)) persistent.reviewRounds = [];
+        const nextRoundNum = (persistent.reviewRounds.length ? Math.max(...persistent.reviewRounds.map(x => x.roundNum || 0)) : 0) + 1;
+        persistent.reviewRounds.unshift({
+          id: 'round_' + Date.now(),
+          roundNum: nextRoundNum,
+          date: new Date().toLocaleString('zh-CN', { hour12: false }),
+          scopeLabel: getReviewScopeSummary(),
+          paperFilter: r.paperFilter,
+          typeFilter: r.typeFilter,
+          scopeFilter: r.scopeFilter,
+          order: r.order,
+          totalInQueue,
+          answered: sessionDone,
+          correct: sessionRight,
+          wrong: sessionDone - sessionRight,
+          accuracy
+        });
+        persistent.reviewRounds = persistent.reviewRounds.slice(0, 50);
+      }
+
+      if (r.scopeFilter === 'unanswered') {
+        r.scopeFilter = 'all';
+      }
+      savePersistent();
+      buildReviewQueue(true);
+      closeModal();
+      render();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+
+    function deleteReviewRound(roundId) {
+      if (!Array.isArray(persistent.reviewRounds)) return;
+      persistent.reviewRounds = persistent.reviewRounds.filter(x => x.id !== roundId);
+      savePersistent();
+      render();
+    }
+
     function openResetConfirmModal() {
       const html = `
         <div class="space-y-4">
-          <p class="text-sm leading-relaxed">确定清空所有本地刷题记录、错题记忆曲线、未完成草稿和历史考试成绩吗？此操作不可撤销。</p>
+          <p class="text-sm leading-relaxed">确定清空所有本地刷题记录、复习轮次归档、错题记忆曲线、未完成草稿和历史考试成绩吗？此操作不可撤销。</p>
           <div class="flex items-center justify-end gap-2">
             <button onclick="closeModal()" class="btn-secondary px-4 py-2 rounded-lg text-xs font-medium cursor-pointer">取消</button>
             <button onclick="resetAllProgress()" class="px-4 py-2 rounded-lg text-xs font-medium cursor-pointer" style="background-color: var(--error); color: #fff;">确认清空</button>
@@ -1694,6 +1791,7 @@
       stopExamTimer();
       persistent.wrongIds = [];
       persistent.reviewHistory = {};
+      persistent.reviewRounds = [];
       persistent.examRecords = [];
       persistent.srs = {};
       persistent.reviewDraft = null;
@@ -1796,7 +1894,7 @@
             <span>已答 <strong class="text-[var(--foreground)]">${sessionDone}</strong>/${totalInQueue}</span>
             <span>正确率 <strong style="color: ${accuracy >= 80 ? 'var(--success)' : accuracy >= 60 ? 'var(--warning)' : 'var(--foreground)'};">${sessionDone > 0 ? accuracy + '%' : '—'}</strong></span>
             <button onclick="openReviewSheetModal()" class="btn-secondary px-2.5 py-1 rounded-md text-xs cursor-pointer">题卡</button>
-            <button onclick="buildReviewQueue(true); render();" class="btn-secondary px-2.5 py-1 rounded-md text-xs cursor-pointer">重置本轮</button>
+            <button onclick="openNewRoundConfirmModal()" class="btn-secondary px-2.5 py-1 rounded-md text-xs cursor-pointer" title="保存本轮刷题记录并从头开启新一轮">开启新一轮</button>
           </div>
         </div>`;
 
@@ -1818,9 +1916,14 @@
             <div class="text-xs text-[var(--muted-foreground)] tabular-nums">
               题池 <strong class="text-[var(--foreground)]">${totalInQueue}</strong> · 已答 ${sessionDone} · 正确率 ${sessionDone > 0 ? accuracy + '%' : '—'}
             </div>
-            <button onclick="state.review.filtersOpen = !state.review.filtersOpen; render();" class="btn-secondary px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer">
-              ${r.filtersOpen ? '收起筛选' : '筛选范围'}
-            </button>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button onclick="openNewRoundConfirmModal()" class="btn-secondary px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer" title="保存本轮记录并开启新一轮">
+                新一轮
+              </button>
+              <button onclick="state.review.filtersOpen = !state.review.filtersOpen; render();" class="btn-secondary px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer">
+                ${r.filtersOpen ? '收起筛选' : '筛选范围'}
+              </button>
+            </div>
           </div>
           <div class="${r.filtersOpen ? 'mt-3 block' : 'hidden'} sm:block">
             ${filterControls}
@@ -2074,9 +2177,13 @@
             <button onclick="openReviewSheetModal()" class="btn-secondary px-3 py-2 rounded-lg text-xs font-medium cursor-pointer sm:hidden">
               题卡 (${r.index + 1}/${totalInQueue})
             </button>
-            <button onclick="reviewNext()" class="btn-primary px-5 py-2 rounded-lg text-xs font-medium cursor-pointer" ${!canAdvance ? 'disabled' : ''}>
-              ${r.index >= totalInQueue - 1 && hasPendingLeftover ? '继续记忆巩固 →' : '下一题 →'}
-            </button>
+            ${(!canAdvance && r.index >= totalInQueue - 1 && isSubmitted)
+              ? `<button onclick="openNewRoundConfirmModal()" class="btn-primary px-4 py-2 rounded-lg text-xs font-medium cursor-pointer">
+                  完成本轮 · 开启新一轮 ↻
+                </button>`
+              : `<button onclick="reviewNext()" class="btn-primary px-5 py-2 rounded-lg text-xs font-medium cursor-pointer" ${!canAdvance ? 'disabled' : ''}>
+                  ${r.index >= totalInQueue - 1 && hasPendingLeftover ? '继续记忆巩固 →' : '下一题 →'}
+                </button>`}
           </div>
         </section>`;
 
@@ -2662,12 +2769,17 @@
           </div>
         </section>`;
 
+      const reviewRounds = Array.isArray(persistent.reviewRounds) ? persistent.reviewRounds : [];
       const subTabs = `
         <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1.5">
             <button onclick="state.notebook.tab='wrong'; render();"
               class="px-3.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${nb.tab === 'wrong' ? 'nav-tab-active border-transparent' : 'surface-card text-[var(--muted-foreground)]'}">
               记忆曲线错题库（${stats.active}）
+            </button>
+            <button onclick="state.notebook.tab='rounds'; render();"
+              class="px-3.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${nb.tab === 'rounds' ? 'nav-tab-active border-transparent' : 'surface-card text-[var(--muted-foreground)]'}">
+              复习轮次（${reviewRounds.length}）
             </button>
             <button onclick="state.notebook.tab='history'; render();"
               class="px-3.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${nb.tab === 'history' ? 'nav-tab-active border-transparent' : 'surface-card text-[var(--muted-foreground)]'}">
@@ -2680,6 +2792,46 @@
             <button onclick="openResetConfirmModal()" class="btn-secondary px-2.5 py-1.5 rounded-lg text-xs cursor-pointer">清空记录</button>
           </div>
         </div>`;
+
+      if (nb.tab === 'rounds') {
+        if (reviewRounds.length === 0) {
+          return statsRow + curveCard + subTabs + `
+            <div class="surface-card rounded-xl p-10 text-center space-y-2">
+              <p class="text-sm font-medium">还没有归档的复习轮次</p>
+              <p class="text-xs text-[var(--muted-foreground)]">在「复习模式」点击「开启新一轮 / 新一轮」，当前刷题记录会自动归档保存在这里，方便对比一刷、二刷正确率，且不会丢失任何错题记忆曲线。</p>
+            </div>`;
+        }
+
+        return statsRow + curveCard + subTabs + `
+          <div class="space-y-2.5">
+            ${reviewRounds.map(rd => {
+              const col = rd.accuracy >= 85 ? 'var(--success)' : rd.accuracy >= 60 ? 'var(--warning)' : 'var(--error)';
+              return `
+                <div class="surface-card rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div class="space-y-1 min-w-0">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-xs font-semibold px-2 py-0.5 rounded tint-primary border tabular-nums">第 ${rd.roundNum || 1} 轮</span>
+                      <span class="text-sm font-semibold">${escapeHtml(rd.scopeLabel || '复习刷题')}</span>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-3 text-xs text-[var(--muted-foreground)] tabular-nums">
+                      <span>${escapeHtml(rd.date || '')}</span>
+                      <span>已答 ${rd.answered}/${rd.totalInQueue} 题</span>
+                      <span>答对 ${rd.correct} 题 · 答错 ${rd.wrong} 题</span>
+                    </div>
+                  </div>
+                  <div class="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+                    <div class="text-right tabular-nums">
+                      <span class="text-xl font-bold" style="color: ${col};">${rd.accuracy}%</span>
+                      <span class="text-xs text-[var(--muted-foreground)]">正确率</span>
+                    </div>
+                    <button onclick="deleteReviewRound('${rd.id}')" class="btn-secondary px-2.5 py-1.5 rounded-lg text-xs cursor-pointer">
+                      删除
+                    </button>
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>`;
+      }
 
       if (nb.tab === 'wrong') {
         const subFilters = `
@@ -2861,9 +3013,89 @@
       applyTheme(next);
     }
 
-    // ---------- Progress Export / Import (Cross-Device Sync) ----------
+    // ---------- Progress Export / Import (WeChat & Cross-Device Safe) ----------
+    function showImportStatus(msg, isError = false) {
+      const box = document.getElementById('import-status-box');
+      if (!box) return;
+      box.classList.remove('hidden');
+      box.style.color = isError ? 'var(--error)' : 'var(--success)';
+      box.style.backgroundColor = isError
+        ? 'color-mix(in srgb, var(--error) 12%, transparent)'
+        : 'color-mix(in srgb, var(--success) 12%, transparent)';
+      box.style.borderColor = isError
+        ? 'color-mix(in srgb, var(--error) 45%, transparent)'
+        : 'color-mix(in srgb, var(--success) 45%, transparent)';
+      box.textContent = msg;
+    }
+
     function exportProgressBackup() {
-      const payload = JSON.stringify(persistent, null, 2);
+      if (state.exam.stage === 'taking' && state.exam.questions.length > 0) saveExamDraft();
+      if (state.review.queue.length > 0) saveReviewDraft();
+      const payload = JSON.stringify(persistent);
+      const doneCnt = Object.keys(persistent.reviewHistory || {}).length;
+      const stats = getSrsStats();
+      const examCnt = (persistent.examRecords || []).length;
+      const roundCnt = Array.isArray(persistent.reviewRounds) ? persistent.reviewRounds.length : 0;
+
+      const html = `
+        <div class="space-y-3">
+          <div class="surface-subtle rounded-lg p-3 text-xs text-[var(--muted-foreground)] leading-relaxed">
+            当前可备份数据：已刷 <strong class="text-[var(--foreground)]">${doneCnt}</strong> 题 · 记忆巩固中 <strong class="text-[var(--foreground)]">${stats.active}</strong> 题 · 已攻克 <strong class="text-[var(--foreground)]">${stats.mastered}</strong> 题 · 复习轮次 <strong class="text-[var(--foreground)]">${roundCnt}</strong> 轮 · 考试记录 <strong class="text-[var(--foreground)]">${examCnt}</strong> 次。
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="copyExportBackupText()" class="btn-primary px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer">一键复制备份文本（微信推荐）</button>
+            <button onclick="downloadExportBackupFile()" class="btn-secondary px-4 py-2 rounded-lg text-xs font-medium cursor-pointer">下载 .json 文件</button>
+          </div>
+          <div id="export-status-box" class="hidden rounded-lg px-3 py-2 text-xs border"></div>
+          <textarea id="export-json-text" class="input-field w-full rounded-lg p-2.5 text-xs" rows="6" readonly onclick="this.select()">${escapeHtml(payload)}</textarea>
+          <p class="text-xs text-[var(--muted-foreground)]">提示：在微信里推荐点「一键复制备份文本」发给「文件传输助手」保存；恢复时直接复制整段文本粘贴到「导入进度」即可。</p>
+        </div>`;
+      openModal('导出学习进度备份', html);
+    }
+
+    function showExportStatus(msg, isError = false) {
+      const box = document.getElementById('export-status-box');
+      if (!box) return;
+      box.classList.remove('hidden');
+      box.style.color = isError ? 'var(--error)' : 'var(--success)';
+      box.style.backgroundColor = isError
+        ? 'color-mix(in srgb, var(--error) 12%, transparent)'
+        : 'color-mix(in srgb, var(--success) 12%, transparent)';
+      box.style.borderColor = isError
+        ? 'color-mix(in srgb, var(--error) 45%, transparent)'
+        : 'color-mix(in srgb, var(--success) 45%, transparent)';
+      box.textContent = msg;
+    }
+
+    function copyExportBackupText() {
+      const ta = document.getElementById('export-json-text');
+      const text = ta ? ta.value : JSON.stringify(persistent);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => {
+          showExportStatus('✓ 已复制到剪贴板！现在可以粘贴发给微信「文件传输助手」保存。', false);
+        }).catch(() => fallbackCopyTextarea(ta));
+      } else {
+        fallbackCopyTextarea(ta);
+      }
+    }
+
+    function fallbackCopyTextarea(ta) {
+      if (!ta) return;
+      try {
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, ta.value.length);
+        const ok = document.execCommand && document.execCommand('copy');
+        if (ok) showExportStatus('✓ 已复制到剪贴板！现在可以粘贴发给微信「文件传输助手」保存。', false);
+        else showExportStatus('请长按下方文本框「全选 → 复制」保存备份文本。', false);
+      } catch (e) {
+        showExportStatus('请长按下方文本框「全选 → 复制」保存备份文本。', false);
+      }
+    }
+
+    function downloadExportBackupFile() {
+      const ta = document.getElementById('export-json-text');
+      const payload = ta ? ta.value : JSON.stringify(persistent, null, 2);
       try {
         const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -2873,57 +3105,153 @@
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showExportStatus('✓ 已触发文件下载（若微信内未弹出下载，请直接点上方「一键复制备份文本」）。', false);
       } catch (e) {
-        openModal('复制进度备份', `<div class="space-y-3"><p class="text-xs text-[var(--muted-foreground)]">请全选复制下方备份文本保存：</p><textarea class="input-field w-full rounded-lg p-2.5 text-xs" rows="8" readonly>${escapeHtml(payload)}</textarea></div>`);
+        showExportStatus('当前浏览器不支持直接下载，请点上方「一键复制备份文本」。', true);
       }
     }
 
     function openImportProgressModal() {
       const html = `
         <div class="space-y-3">
-          <p class="text-xs text-[var(--muted-foreground)]">选择之前导出的 <code>.json</code> 备份文件，或直接粘贴备份内容，即可跨设备恢复错题记忆曲线与考试记录。</p>
-          <input type="file" accept=".json,application/json" onchange="handleImportFile(this)" class="text-xs w-full" />
-          <textarea id="import-json-text" class="input-field w-full rounded-lg p-2.5 text-xs" rows="5" placeholder="或直接粘贴导出的 JSON 备份内容..."></textarea>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">支持 <strong>直接粘贴备份文本（微信最稳）</strong>，或选择之前导出的 <code>.json</code> 文件，点击「确认恢复」即可同步全部已刷记录、错题记忆曲线与历史考卷。</p>
+          <div class="space-y-1.5">
+            <div class="text-xs font-medium">方式一：选择本地备份文件</div>
+            <input id="import-file-input" type="file" onchange="handleImportFile(this)" class="text-xs w-full" />
+          </div>
+          <div class="space-y-1.5">
+            <div class="text-xs font-medium">方式二：直接粘贴备份 JSON 文本</div>
+            <textarea id="import-json-text" class="input-field w-full rounded-lg p-2.5 text-xs" rows="6" placeholder="把导出的 JSON 备份内容粘贴到这里..."></textarea>
+          </div>
+          <div id="import-status-box" class="hidden rounded-lg px-3 py-2 text-xs border leading-relaxed"></div>
           <div class="flex items-center justify-end gap-2">
             <button onclick="closeModal()" class="btn-secondary px-4 py-2 rounded-lg text-xs cursor-pointer">取消</button>
-            <button onclick="applyImportedProgress()" class="btn-primary px-4 py-2 rounded-lg text-xs font-medium cursor-pointer">确认恢复</button>
+            <button onclick="applyImportedProgress()" class="btn-primary px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer">确认恢复</button>
           </div>
         </div>`;
       openModal('导入学习进度备份', html);
     }
 
     function handleImportFile(input) {
-      const file = input.files && input.files[0];
+      const file = input && input.files && input.files[0];
       if (!file) return;
+      showImportStatus('正在读取文件「' + file.name + '」…', false);
       const reader = new FileReader();
       reader.onload = () => {
+        const text = String(reader.result || '');
         const ta = document.getElementById('import-json-text');
-        if (ta) ta.value = reader.result || '';
+        if (ta) ta.value = text;
+        if (text.trim()) {
+          showImportStatus('✓ 已读取文件「' + file.name + '」（共 ' + text.length + ' 字符），请点击下方「确认恢复」生效！', false);
+        } else {
+          showImportStatus('读取到的文件为空，请确认选择了正确的备份文件。', true);
+        }
+      };
+      reader.onerror = () => {
+        showImportStatus('文件读取失败，请打开备份文件全选复制内容，粘贴到下方输入框后点「确认恢复」。', true);
       };
       reader.readAsText(file, 'utf-8');
+    }
+
+    function parseBackupPayload(rawText) {
+      let cleaned = String(rawText || '').replace(/^\uFEFF/, '').trim();
+      // Strip optional markdown code fences if user copied wrapped text
+      cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+      try {
+        return JSON.parse(cleaned);
+      } catch (e1) {
+        // Fallback: extract outermost JSON object { ... }
+        const firstBrace = cleaned.indexOf('{');
+        const lastBrace = cleaned.lastIndexOf('}');
+        if (firstBrace !== -1 && lastBrace > firstBrace) {
+          return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+        }
+        throw e1;
+      }
     }
 
     function applyImportedProgress() {
       const ta = document.getElementById('import-json-text');
       const raw = ta ? ta.value.trim() : '';
-      if (!raw) return;
+      if (!raw) {
+        const fileInput = document.getElementById('import-file-input');
+        const pendingFile = fileInput && fileInput.files && fileInput.files[0];
+        if (pendingFile) {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (ta) ta.value = String(reader.result || '');
+            applyImportedProgress();
+          };
+          reader.onerror = () => showImportStatus('无法读取所选文件，请改用粘贴备份文本的方式导入。', true);
+          reader.readAsText(pendingFile, 'utf-8');
+          return;
+        }
+        showImportStatus('请先选择 .json 备份文件，或将备份文本粘贴到输入框中，再点击「确认恢复」。', true);
+        return;
+      }
+
       try {
-        const parsed = JSON.parse(raw);
-        if (typeof parsed !== 'object' || !parsed) throw new Error('bad');
-        persistent.wrongIds = Array.isArray(parsed.wrongIds) ? parsed.wrongIds : [];
-        persistent.reviewHistory = parsed.reviewHistory || {};
-        persistent.examRecords = Array.isArray(parsed.examRecords) ? parsed.examRecords : [];
-        persistent.srs = parsed.srs || {};
+        const parsed = parseBackupPayload(raw);
+        if (typeof parsed !== 'object' || !parsed || Array.isArray(parsed)) {
+          throw new Error('JSON 顶层不是对象');
+        }
+        const hasKnownField = ('reviewHistory' in parsed) || ('reviewRounds' in parsed) || ('wrongIds' in parsed) || ('srs' in parsed) || ('examRecords' in parsed) || ('reviewDraft' in parsed) || ('examDraft' in parsed);
+        if (!hasKnownField) {
+          throw new Error('未识别到刷题进度字段，请确认粘贴的是本系统导出的备份');
+        }
+
+        persistent.wrongIds = Array.isArray(parsed.wrongIds) ? [...parsed.wrongIds] : [];
+        persistent.reviewHistory = (parsed.reviewHistory && typeof parsed.reviewHistory === 'object') ? { ...parsed.reviewHistory } : {};
+        persistent.reviewRounds = Array.isArray(parsed.reviewRounds) ? [...parsed.reviewRounds] : [];
+        persistent.examRecords = Array.isArray(parsed.examRecords) ? [...parsed.examRecords] : [];
+        persistent.srs = (parsed.srs && typeof parsed.srs === 'object') ? { ...parsed.srs } : {};
         persistent.reviewDraft = parsed.reviewDraft || null;
         persistent.examDraft = parsed.examDraft || null;
-        if (parsed.prefs) Object.assign(persistent.prefs, parsed.prefs);
+        if (parsed.prefs && typeof parsed.prefs === 'object') {
+          Object.assign(persistent.prefs, parsed.prefs);
+        }
+
+        // Migrate legacy wrongIds into srs and keep both synced
+        const now = Date.now();
+        persistent.wrongIds.forEach(qid => {
+          if (Q_BY_ID[qid] && !persistent.srs[qid]) {
+            persistent.srs[qid] = { level: 0, wrongCount: 1, streak: 0, lastWrongAt: now, lastReviewAt: now, nextDueAt: now };
+          }
+        });
+        Object.entries(persistent.srs).forEach(([qid, entry]) => {
+          if (Q_BY_ID[qid] && entry && entry.level < 5 && !persistent.wrongIds.includes(qid)) {
+            persistent.wrongIds.push(qid);
+          }
+        });
+
         savePersistent();
-        if (!restoreReviewDraft()) buildReviewQueue(true);
-        closeModal();
+        if (!restoreReviewDraft()) {
+          buildReviewQueue(true);
+        }
         render();
+
+        const doneCnt = Object.keys(persistent.reviewHistory).length;
+        const stats = getSrsStats();
+        const examCnt = persistent.examRecords.length;
+        const roundCnt = persistent.reviewRounds.length;
+        openModal('✓ 进度恢复成功', `
+          <div class="space-y-4">
+            <div class="rounded-xl p-4 border tint-success text-sm space-y-1.5">
+              <div class="font-bold" style="color: var(--success);">学习进度已成功导入并保存！</div>
+              <div class="text-xs leading-relaxed">
+                • 已刷题数：<strong>${doneCnt}</strong> 题<br>
+                • 记忆曲线巩固中：<strong>${stats.active}</strong> 题（已攻克 <strong>${stats.mastered}</strong> 题）<br>
+                • 历史复习轮次：<strong>${roundCnt}</strong> 轮 · 模拟考记录：<strong>${examCnt}</strong> 次
+                ${persistent.examDraft ? '<br>• 未交卷模拟考草稿：<strong>已恢复</strong>' : ''}
+              </div>
+            </div>
+            <div class="flex justify-end">
+              <button onclick="closeModal()" class="btn-primary px-5 py-2 rounded-lg text-xs font-semibold cursor-pointer">开始刷题</button>
+            </div>
+          </div>`);
       } catch (e) {
-        alert('备份格式无效，请检查是否为系统导出的 JSON 文件。');
+        showImportStatus('导入失败：' + (e && e.message ? e.message : '备份格式无效') + '。请确认复制了完整的 JSON 内容（以 { 开头、以 } 结尾）。', true);
       }
     }
 
